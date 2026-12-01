@@ -283,9 +283,6 @@ class FTPMetadataExporter:
                 "species_taxonomy_id": organism.species_taxonomy_id,
                 "scientific_name": organism.scientific_name,
                 "common_name": organism.common_name,
-                "strain": organism.strain,
-                "strain_type": organism.strain_type,
-                "biosample_id": organism.biosample_id,
                 "assemblies": {}
             }
 
@@ -296,6 +293,9 @@ class FTPMetadataExporter:
                 "name": getattr(assembly, 'name', None),
                 "ucsc_name": getattr(assembly, 'ucsc_name', None),
                 "level": getattr(assembly, 'level', None),
+                "strain": organism.strain,
+                "strain_type": organism.strain_type,
+                "biosample_id": organism.biosample_id,
                 "genebuild_providers": {},
                 "assembly": None
             }
