@@ -295,9 +295,7 @@ class FTPMetadataExporter:
                 "level": getattr(assembly, 'level', None),
                 "strain": organism.strain,
                 "strain_type": organism.strain_type,
-                "biosample_id": organism.biosample_id,
-                "genebuild_providers": {},
-                "assembly": None
+                "biosample_id": organism.biosample_id
             }
 
         assembly_data = metadata_structure["species"][species_key]["assemblies"][assembly_key]
@@ -319,6 +317,9 @@ class FTPMetadataExporter:
         assembly_dataset_info = None
         seen_homology_paths = set()
 
+        if genome.assembly.accession == 'GCA_001632615.1':
+            print(f"Datasets for GCA_001632615.1: {datasets}")
+
         for dataset_info in datasets:
             dataset_type = dataset_info['dataset_type_name']
             provider_for_path = self._extract_provider_from_path(genebuild_metadata)
@@ -326,14 +327,13 @@ class FTPMetadataExporter:
             if dataset_type == 'assembly':
                 assembly_dataset_info = dataset_info
             else:
-                if provider_for_path not in assembly_data["genebuild_providers"]:
-                    assembly_data["genebuild_providers"][provider_for_path] = {}
+                if provider_for_path not in assembly_data:
+                    assembly_data[provider_for_path] = {}
 
                 release_key = genebuild_release_info["release"]
-                if release_key not in assembly_data["genebuild_providers"][provider_for_path]:
-                    assembly_data["genebuild_providers"][provider_for_path][release_key] = {
-                        "release": genebuild_release_info["release"],
-                        "paths": {}
+                if release_key not in assembly_data[provider_for_path]:
+                    assembly_data[provider_for_path][release_key] = {
+                        "release": genebuild_release_info["release"]
                     }
 
                 if dataset_type == 'homologies':
@@ -358,14 +358,18 @@ class FTPMetadataExporter:
                     file_paths = self._get_dataset_file_paths(
                         assembly_paths[0]["path"], 'assembly', assembly_level
                     )
-                    assembly_data["assembly"] = {"files": file_paths}
+                    provider = self._extract_provider_from_path(genebuild_metadata)
+                    release_key = genebuild_release_info["release"]
+                    provider_data = assembly_data.setdefault(provider, {})
+                    release_data = provider_data.setdefault(release_key, {"release": release_key})
+                    release_data["genome_sequence"] = {"files": file_paths}
             except Exception as e:
                 print(f"Error generating assembly paths for genome {genome.genome_uuid}: {e}")
 
         # --- All other dataset types ---
         for provider, releases in provider_datasets.items():
             for release_key, dataset_list in releases.items():
-                release_data = assembly_data["genebuild_providers"][provider][release_key]
+                release_data = assembly_data[provider][release_key]
 
                 try:
                     if genebuild_metadata:
@@ -381,7 +385,7 @@ class FTPMetadataExporter:
                                 file_paths = self._get_dataset_file_paths(
                                     path_info["path"], dataset_type
                                 )
-                                release_data["paths"][dataset_type] = {"files": file_paths}
+                                release_data[dataset_type] = {"files": file_paths}
 
                 except Exception as e:
                     error_msg = f"Error generating paths for genome {genome.genome_uuid}: {e}"
@@ -480,7 +484,7 @@ class FTPMetadataExporter:
 
     def _get_dataset_file_paths(self, base_path, dataset_type, assembly_level=None, *_, **__):
         """
-        Return the explicit file listings for a dataset type under base_path.
+        Return a filename-to-path mapping for a dataset type under base_path.
 
         Index files (.fai, .gzi, .csi) and checksum files (md5sum.txt) are
         intentionally excluded.
@@ -504,9 +508,7 @@ class FTPMetadataExporter:
                 "pep.fa.bgz",
                 "xref.tsv.gz",
             ]
-            return {
-                "annotations": {f: f"{base_path}/{f}" for f in filenames}
-            }
+            return {f: f"{base_path}/{f}" for f in filenames}
 
         elif dataset_type == 'assembly':
             # genome/ directory
@@ -518,24 +520,18 @@ class FTPMetadataExporter:
             # chromosomes.tsv.gz only exists when assembly.level is "chromosome" or "complete genome"
             if assembly_level and assembly_level.lower() in ("chromosome", "complete genome"):
                 filenames.insert(0, "chromosomes.tsv.gz")
-            return {
-                "genome_sequences": {f: f"{base_path}/{f}" for f in filenames}
-            }
+            return {f: f"{base_path}/{f}" for f in filenames}
 
         elif dataset_type == 'homologies':
             # homology/{partial_release}/ — single file
             return {
-                "homology_data": {
-                    "homology.tsv.gz": f"{base_path}/homology.tsv.gz"
-                }
+                "homology.tsv.gz": f"{base_path}/homology.tsv.gz"
             }
 
         elif dataset_type == 'short_variants':
             # variation/{partial_release}/ — single file
             return {
-                "variation_data": {
-                    "variation.vcf.gz": f"{base_path}/variation.vcf.gz"
-                }
+                "variation.vcf.gz": f"{base_path}/variation.vcf.gz"
             }
         return {}
 
