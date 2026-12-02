@@ -30,6 +30,15 @@ from ensembl.production.metadata.api.models.organism import Organism
 from ensembl.production.metadata.api.models.release import EnsemblRelease, ReleaseStatus
 
 
+def drop_none(value):
+    """Recursively remove dict keys whose value is None, so null fields are omitted from the JSON."""
+    if isinstance(value, dict):
+        return {k: drop_none(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [drop_none(v) for v in value]
+    return value
+
+
 def format_accession_path(accession):
     """
     Convert an assembly accession to its FTP directory path format.
@@ -83,7 +92,7 @@ class FTPMetadataExporter:
         Returns:
             dict: Metadata structure if output_file is None
         """
-        metadata = self.build_ftp_metadata_json()
+        metadata = drop_none(self.build_ftp_metadata_json())
 
         if output_file:
             with open(output_file, 'w') as f:
@@ -317,9 +326,6 @@ class FTPMetadataExporter:
         assembly_dataset_info = None
         seen_homology_paths = set()
 
-        if genome.assembly.accession == 'GCA_001632615.1':
-            print(f"Datasets for GCA_001632615.1: {datasets}")
-
         for dataset_info in datasets:
             dataset_type = dataset_info['dataset_type_name']
             provider_for_path = self._extract_provider_from_path(genebuild_metadata)
@@ -331,10 +337,7 @@ class FTPMetadataExporter:
                     assembly_data[provider_for_path] = {}
 
                 release_key = genebuild_release_info["release"]
-                if release_key not in assembly_data[provider_for_path]:
-                    assembly_data[provider_for_path][release_key] = {
-                        "release": genebuild_release_info["release"]
-                    }
+                assembly_data[provider_for_path].setdefault(release_key, {})
 
                 if dataset_type == 'homologies':
                     try:
@@ -361,8 +364,8 @@ class FTPMetadataExporter:
                     provider = self._extract_provider_from_path(genebuild_metadata)
                     release_key = genebuild_release_info["release"]
                     provider_data = assembly_data.setdefault(provider, {})
-                    release_data = provider_data.setdefault(release_key, {"release": release_key})
-                    release_data["genome_sequence"] = {"files": file_paths}
+                    release_data = provider_data.setdefault(release_key, {})
+                    release_data["genome_sequence"] = self._dataset_entry(genome, file_paths)
             except Exception as e:
                 print(f"Error generating assembly paths for genome {genome.genome_uuid}: {e}")
 
@@ -385,7 +388,7 @@ class FTPMetadataExporter:
                                 file_paths = self._get_dataset_file_paths(
                                     path_info["path"], dataset_type
                                 )
-                                release_data[dataset_type] = {"files": file_paths}
+                                release_data[dataset_type] = self._dataset_entry(genome, file_paths)
 
                 except Exception as e:
                     error_msg = f"Error generating paths for genome {genome.genome_uuid}: {e}"
@@ -545,6 +548,15 @@ class FTPMetadataExporter:
         scientific_name = scientific_name.replace(' ', '_')
         scientific_name = re.sub(r'^_+|_+$', '', scientific_name)
         return scientific_name
+
+    def _dataset_entry(self, genome, file_paths):
+        """Build a dataset-type entry. suppressed is True for 1 and None for 0; None values
+        (including empty suppression_details) are omitted from the JSON by drop_none()."""
+        return {
+            "files": file_paths,
+            "suppressed": True if genome.suppressed else None,
+            "suppression_details": genome.suppression_details,
+        }
 
     def _extract_provider_from_path(self, genebuild_metadata):
         """Return the annotation source component used as the provider key."""

@@ -345,7 +345,7 @@ class TestFTPMetadataExporter:
                     assert isinstance(provider_name, str)
                     for release_key, release_data in provider_data.items():
                         assert isinstance(release_key, str)
-                        assert 'release' in release_data
+                        assert 'release' not in release_data
                         assert 'paths' in release_data
 
     def test_export_assembly_paths_use_accession_format(self, test_dbs):
