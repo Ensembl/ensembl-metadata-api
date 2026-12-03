@@ -13,7 +13,7 @@
 [build-system]
 build-backend = "setuptools.build_meta"
 requires = [
-    "setuptools",
+    "setuptools >= 77",
     "wheel",
 ]
 
@@ -32,6 +32,7 @@ authors = [
     { name = "Vinay Kaikala", email = "vinay@ebi.ac.uk" },
 ]
 license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 keywords = [
     "ensembl",
     "production",
@@ -42,7 +43,6 @@ keywords = [
 ]
 classifiers = [
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: Apache Software License",
     "Natural Language :: English",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",

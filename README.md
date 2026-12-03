@@ -307,4 +307,4 @@ Contributions are welcome! Please fork the repository and submit a pull request 
 
 ## License
 
-[MIT License](LICENSE)
+[Apache License 2.0](LICENSE)
