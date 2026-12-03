@@ -1,5 +1,5 @@
 # .gitlab-ci.yml
-image: python:3.11
+image: python:3.12
 
 
 stages:
@@ -11,10 +11,6 @@ before_script:
 
 test:
   stage: test
-  parallel:
-    matrix:
-      - PYTHON_VERSION: [ "3.10" ]
-  image: python:${PYTHON_VERSION}
   script:
     - echo "DB_HOST $METADATA_URI $TAXONOMY_URI"
     - coverage run -m pytest -c pyproject.toml

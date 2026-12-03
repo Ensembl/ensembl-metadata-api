@@ -2,8 +2,7 @@ language: python
 os: linux
 dist: focal
 python:
-  - '3.10'
-  - '3.11'
+  - '3.12'
 before_script:
   - pip install .
   - pip install .[test]

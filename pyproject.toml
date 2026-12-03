@@ -20,7 +20,7 @@ requires = [
 [project]
 name = "ensembl-metadata-api"
 description = "Ensembl Metadata API"
-requires-python = ">= 3.10"
+requires-python = ">= 3.12"
 version = "3.0.0"
 dynamic = ["readme"]
 authors = [
@@ -47,16 +47,16 @@ classifiers = [
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.12",
 ]
 dependencies = [
     "ensembl-utils >= 0.8.0",
     "ensembl-py >= 3.0.0",
-    "grpcio",
-    "protobuf",
+    "grpcio >= 1.66.1",
+    "protobuf >= 5.27.2",
     "grpcio-tools",
     "grpcio-reflection",
-    "sqlalchemy >= 2.0, < 2.1",
+    "sqlalchemy >= 2.1",
     "duckdb >= 1.2.0",
     "duckdb-engine >= 0.17.0",
     "pymysql",
