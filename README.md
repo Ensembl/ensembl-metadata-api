@@ -36,7 +36,7 @@ A collection of utility scripts that complement the main functionalities of the 
 
 ## System Requirements
 
-- Python 3.10+
+- Python 3.12+
 - MySQL Client
 
 ---
@@ -53,7 +53,7 @@ cd ensembl-metadata-api
 ### Setup Virtual Environment
 
 ```bash
-python -m venv venv
+python3.12 -m venv venv
 source venv/bin/activate
 ```
 
@@ -61,7 +61,6 @@ source venv/bin/activate
 
 ```bash
 pip install --upgrade pip
-pip install -r requirements.txt
 pip install -e .
 ```
 
@@ -308,4 +307,4 @@ Contributions are welcome! Please fork the repository and submit a pull request 
 
 ## License
 
-[MIT License](LICENSE)
+[Apache License 2.0](LICENSE)
