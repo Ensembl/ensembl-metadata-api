@@ -31,7 +31,7 @@ authors = [
     { name = "Sanjay Boddu", email = "sboddu@ebi.ac.uk" },
     { name = "Vinay Kaikala", email = "vinay@ebi.ac.uk" },
 ]
-license = {text = "Apache License 2.0"}
+license = "Apache-2.0"
 keywords = [
     "ensembl",
     "production",
