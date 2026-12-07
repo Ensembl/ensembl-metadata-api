@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from ensembl.production.metadata.api.exports.ftp_index import FTPMetadataExporter, format_accession_path
+from ensembl.production.metadata.api.exports.species_json.species_json_schema_v1 import SpeciesJSONV1Builder
 from ensembl.production.metadata.api.models import Genome, ReleaseStatus
 
 db_directory = Path(__file__).parent / 'databases'
@@ -212,7 +213,7 @@ class TestFTPMetadataExporter:
         metadata_uri = test_dbs['ensembl_genome_metadata'].dbc.url
         exporter = FTPMetadataExporter(metadata_uri)
         base_path = "GCA/000/001/405/29/ensembl/2024_01/geneset"
-        file_paths = exporter._get_dataset_file_paths(base_path, 'genebuild')
+        file_paths = SpeciesJSONV1Builder()._get_dataset_file_paths(base_path, 'genebuild')
 
         assert 'annotations' in file_paths
         annotations = file_paths['annotations']
@@ -243,7 +244,7 @@ class TestFTPMetadataExporter:
         metadata_uri = test_dbs['ensembl_genome_metadata'].dbc.url
         exporter = FTPMetadataExporter(metadata_uri)
         base_path = "GCA/000/001/405/29/ensembl/2024_01/genome"
-        file_paths = exporter._get_dataset_file_paths(base_path, 'assembly', 'chromosome')
+        file_paths = SpeciesJSONV1Builder()._get_dataset_file_paths(base_path, 'assembly', 'chromosome')
 
         assert 'genome_sequences' in file_paths
         genome_seqs = file_paths['genome_sequences']
@@ -272,7 +273,7 @@ class TestFTPMetadataExporter:
         metadata_uri = test_dbs['ensembl_genome_metadata'].dbc.url
         exporter = FTPMetadataExporter(metadata_uri)
         base_path = "GCA/000/001/405/29/ensembl/2024_01/genome"
-        file_paths = exporter._get_dataset_file_paths(base_path, 'assembly', 'complete genome')
+        file_paths = SpeciesJSONV1Builder()._get_dataset_file_paths(base_path, 'assembly', 'complete genome')
 
         assert 'chromosomes.tsv.gz' in file_paths['genome_sequences']
 
@@ -283,7 +284,7 @@ class TestFTPMetadataExporter:
         base_path = "GCA/000/001/405/29/ensembl/2024_01/genome"
 
         for level in (None, 'scaffold', 'contig'):
-            file_paths = exporter._get_dataset_file_paths(base_path, 'assembly', level)
+            file_paths = SpeciesJSONV1Builder()._get_dataset_file_paths(base_path, 'assembly', level)
             assert 'chromosomes.tsv.gz' not in file_paths['genome_sequences']
 
     def test_get_dataset_file_paths_homologies(self, test_dbs):
@@ -291,7 +292,7 @@ class TestFTPMetadataExporter:
         metadata_uri = test_dbs['ensembl_genome_metadata'].dbc.url
         exporter = FTPMetadataExporter(metadata_uri)
         base_path = "GCA/000/001/405/29/ensembl/2024_01/homology/2024_10_18"
-        file_paths = exporter._get_dataset_file_paths(base_path, 'homologies')
+        file_paths = SpeciesJSONV1Builder()._get_dataset_file_paths(base_path, 'homologies')
 
         assert 'homology_data' in file_paths
         homology_files = file_paths['homology_data']
@@ -308,7 +309,7 @@ class TestFTPMetadataExporter:
         with exporter.metadata_db.session_scope() as session:
             genome = session.query(Genome).first()
             assembly_data = {'accession': 'GRCh38'} if genome else {}
-            file_paths = exporter._get_dataset_file_paths(base_path, "short_variants", genome, assembly_data)
+            file_paths = SpeciesJSONV1Builder()._get_dataset_file_paths(base_path, "short_variants", genome, assembly_data)
         assert 'variation_data' in file_paths
         variation_files = file_paths['variation_data']
         assert 'variation.vcf.gz' in variation_files
@@ -319,7 +320,7 @@ class TestFTPMetadataExporter:
         """Test _get_dataset_file_paths returns empty dict for unknown dataset type."""
         metadata_uri = test_dbs['ensembl_genome_metadata'].dbc.url
         exporter = FTPMetadataExporter(metadata_uri)
-        file_paths = exporter._get_dataset_file_paths("some/path", 'nonexistent_type')
+        file_paths = SpeciesJSONV1Builder()._get_dataset_file_paths("some/path", 'nonexistent_type')
         assert file_paths == {}
 
     # ------------------------------------------------------------------
@@ -329,7 +330,7 @@ class TestFTPMetadataExporter:
     def test_export_json_with_actual_data(self, test_dbs):
         """Test export generates valid JSON structure with actual database data."""
         metadata_uri = test_dbs['ensembl_genome_metadata'].dbc.url
-        exporter = FTPMetadataExporter(metadata_uri)
+        exporter = FTPMetadataExporter(metadata_uri, schema_version=1)
         metadata = exporter.export_to_json()
         assert metadata is not None
         assert 'last_updated' in metadata
@@ -345,13 +346,13 @@ class TestFTPMetadataExporter:
                     assert isinstance(provider_name, str)
                     for release_key, release_data in provider_data.items():
                         assert isinstance(release_key, str)
-                        assert 'release' not in release_data
+                        assert 'release' in release_data
                         assert 'paths' in release_data
 
     def test_export_assembly_paths_use_accession_format(self, test_dbs):
         """Test that generated paths use the new GCA/NNN/NNN/NNN/VV accession format."""
         metadata_uri = test_dbs['ensembl_genome_metadata'].dbc.url
-        exporter = FTPMetadataExporter(metadata_uri)
+        exporter = FTPMetadataExporter(metadata_uri, schema_version=1)
         metadata = exporter.export_to_json()
 
         for species_data in metadata['species'].values():

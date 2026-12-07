@@ -28,7 +28,8 @@ import sys
 import time
 from pathlib import Path
 
-from ensembl.production.metadata.api.exports.ftp_index import FTPMetadataExporter
+from ensembl.production.metadata.api.exports.ftp_index import FTPMetadataExporter, to_json
+from ensembl.production.metadata.api.exports.species_json import DEFAULT_SCHEMA_VERSION, SCHEMA_BUILDERS
 
 
 def main():
@@ -68,6 +69,12 @@ Examples:
         help='JSON indentation level (default: 2)'
     )
 
+    parser.add_argument(
+        '--schema-version', type=int, choices=tuple(SCHEMA_BUILDERS),
+        default=DEFAULT_SCHEMA_VERSION,
+        help='species.json schema version (default: %(default)s)',
+    )
+
     args = parser.parse_args()
 
     # Validate output directory if writing to file
@@ -88,7 +95,7 @@ Examples:
         print(f"Connecting to database: {args.database_url}", file=sys.stderr)
 
     try:
-        exporter = FTPMetadataExporter(args.database_url)
+        exporter = FTPMetadataExporter(args.database_url, schema_version=args.schema_version)
     except Exception as e:
         print(f"Error connecting to database: {e}", file=sys.stderr)
         sys.exit(1)
@@ -117,7 +124,7 @@ Examples:
         else:
             # Export to dictionary and output to stdout
             metadata = exporter.export_to_json()
-            json.dump(metadata, sys.stdout, indent=args.indent, default=str)
+            sys.stdout.write(to_json(metadata, indent=args.indent))
             print()  # Add newline at end
 
             if args.verbose:

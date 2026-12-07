@@ -11,17 +11,19 @@
 #   limitations under the License.
 
 import argparse
-import json
-import re
 import sys
 from collections import defaultdict
-from datetime import datetime
 
 from ensembl.utils.database import DBConnection
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from ensembl.production.metadata.api.exceptions import TypeNotFoundException
+from ensembl.production.metadata.api.exports.species_json import (
+    DEFAULT_SCHEMA_VERSION, SCHEMA_BUILDERS, get_schema_builder,
+)
+from ensembl.production.metadata.api.exports.species_json.species_json_schema_v2 import (
+    SpeciesJSONBuilder, drop_none, format_accession_path, to_json,
+)
 from ensembl.production.metadata.api.models.assembly import Assembly
 from ensembl.production.metadata.api.models.dataset import Dataset, DatasetType, DatasetAttribute, DatasetSource, \
     DatasetStatus, Attribute
@@ -30,35 +32,7 @@ from ensembl.production.metadata.api.models.organism import Organism
 from ensembl.production.metadata.api.models.release import EnsemblRelease, ReleaseStatus
 
 
-def drop_none(value):
-    """Recursively remove dict keys whose value is None, so null fields are omitted from the JSON."""
-    if isinstance(value, dict):
-        return {k: drop_none(v) for k, v in value.items() if v is not None}
-    if isinstance(value, list):
-        return [drop_none(v) for v in value]
-    return value
-
-
-def format_accession_path(accession):
-    """
-    Convert an assembly accession to its FTP directory path format.
-
-    E.g. GCA_000001405.29 -> GCA/000/001/405/29
-
-    The numeric portion (zero-padded to 9 digits) is split into three 3-digit
-    chunks, and the version suffix becomes the final path component.
-    """
-    match = re.match(r'^(GC[AF])_(\d+)\.(\d+)$', accession)
-    if not match:
-        raise ValueError(f"Invalid accession format: {accession}")
-    prefix = match.group(1)
-    digits = match.group(2).zfill(9)  # ensure 9 digits for the 3-chunk split
-    version = match.group(3)
-    chunks = [digits[i:i + 3] for i in range(0, len(digits), 3)]
-    return f"{prefix}/{'/'.join(chunks)}/{version}"
-
-
-class FTPMetadataExporter:
+class FTPMetadataExporter(SpeciesJSONBuilder):
     """
     Independent class for generating FTP metadata JSON structure.
     Builds hierarchical data organised by species -> assemblies -> providers -> releases.
@@ -75,7 +49,9 @@ class FTPMetadataExporter:
     intentionally excluded from the JSON listing.
     """
 
-    def __init__(self, metadata_uri):
+    def __init__(self, metadata_uri, schema_version=DEFAULT_SCHEMA_VERSION):
+        self._schema_builder = get_schema_builder(schema_version)
+        self.schema_version = schema_version
         self.metadata_db = DBConnection(metadata_uri)
 
     # ------------------------------------------------------------------
@@ -92,32 +68,21 @@ class FTPMetadataExporter:
         Returns:
             dict: Metadata structure if output_file is None
         """
-        metadata = drop_none(self.build_ftp_metadata_json())
-
+        metadata = self._build_ftp_metadata()
         if output_file:
-            with open(output_file, 'w') as f:
-                json.dump(metadata, f, indent=2, default=str)
+            metadata.write_json(output_file)
             return None
-        else:
-            return metadata
+        return metadata.to_dict()
 
     def build_ftp_metadata_json(self):
-        """
-        Build a hierarchical data structure for JSON export containing FTP metadata.
-        Only includes released datasets.
-        """
-        metadata_structure = {
-            "last_updated": datetime.now().isoformat(),
-            "species": {}
-        }
+        """Fetch metadata and render the selected validated species.json structure."""
+        return self._build_ftp_metadata().to_dict()
 
+    def _build_ftp_metadata(self):
+        """Load query results and return the selected Pydantic document."""
         with self.metadata_db.session_scope() as session:
             genome_data = self._load_all_genome_data(session)
-
-            for genome_uuid, data in genome_data.items():
-                self._process_genome_data(data, metadata_structure)
-
-        return metadata_structure
+            return self._schema_builder.build(genome_data)
 
     # ------------------------------------------------------------------
     # Data loading
@@ -196,12 +161,13 @@ class FTPMetadataExporter:
 
         genebuild_results = session.execute(genebuild_query).all()
 
-        # --- Partial release labels for homologies and variation ---
-        # These provide the sub-directory date component under homology/ and variation/.
-        # Mirrors the logic in get_public_path: partial releases, is_current=True, released status.
-        partial_releases_query = select(
+        # --- Partial / integrated release labels per dataset type ---
+        # Partial labels provide the sub-directory date component under homology/ and variation/.
+        # is_current=True, released status; archive releases count as integrated.
+        releases_query = select(
             Genome.genome_uuid,
             DatasetType.name.label('dataset_type_name'),
+            EnsemblRelease.release_type,
             EnsemblRelease.label
         ).select_from(
             EnsemblRelease
@@ -215,19 +181,21 @@ class FTPMetadataExporter:
             Genome, GenomeDataset.genome_id == Genome.genome_id
         ).where(
             Genome.genome_uuid.in_(genome_uuids),
-            DatasetType.name.in_(['homologies', 'short_variants']),
             Dataset.status == DatasetStatus.RELEASED,
             GenomeDataset.is_current == True,
-            EnsemblRelease.release_type == 'partial'
-        )
+            EnsemblRelease.release_type.in_(['partial', 'integrated', 'archive'])
+        ).order_by(EnsemblRelease.release_id)
 
-        partial_release_results = session.execute(partial_releases_query).all()
+        releases_results = session.execute(releases_query).all()
 
-        # --- Assemble per-genome partial release lookup ---
-        # genome_uuid -> { 'homologies': label, 'short_variants': label }
-        partial_releases_by_genome = defaultdict(dict)
-        for result in partial_release_results:
-            partial_releases_by_genome[result.genome_uuid][result.dataset_type_name] = result.label
+        # --- Assemble per-genome release lookup ---
+        # genome_uuid -> dataset_type -> {'partial': [labels], 'integrated': [labels]}, oldest to newest
+        releases_by_genome = defaultdict(lambda: defaultdict(lambda: {'partial': [], 'integrated': []}))
+        for result in releases_results:
+            release_type = 'integrated' if result.release_type == 'archive' else result.release_type
+            labels = releases_by_genome[result.genome_uuid][result.dataset_type_name][release_type]
+            if result.label not in labels:
+                labels.append(result.label)
 
         # --- Build genome_data dict ---
         genome_data = {}
@@ -259,345 +227,21 @@ class FTPMetadataExporter:
 
         for result in genebuild_results:
             if result.genome_uuid in genome_data:
-                genome_partial = partial_releases_by_genome.get(result.genome_uuid, {})
+                genome_releases = releases_by_genome.get(result.genome_uuid, {})
                 genome_data[result.genome_uuid]['genebuild_metadata'] = {
                     'scientific_name': result.scientific_name,
                     'accession': result.accession,
                     'genebuild_source_name': result.genebuild_source_name,
                     'last_geneset_update': result.last_geneset_update,
-                    # Partial release labels used as sub-directory names for homology/variation.
-                    # None means the dataset type has no released partial release and will be omitted.
-                    'homology_release': genome_partial.get('homologies'),
-                    'variation_release': genome_partial.get('short_variants'),
+                    # All partial release labels (oldest to newest); each becomes its own sub-directory
+                    # under homology/ or variation/. An empty list means the dataset type is omitted.
+                    'homology_release': genome_releases.get('homologies', {}).get('partial', []),
+                    'variation_release': genome_releases.get('short_variants', {}).get('partial', []),
+                    # Partial / integrated release labels per dataset type, written into each dataset-type block.
+                    'release_labels': genome_releases,
                 }
 
         return genome_data
-
-    # ------------------------------------------------------------------
-    # Processing
-    # ------------------------------------------------------------------
-
-    def _process_genome_data(self, data, metadata_structure):
-        """Process a single genome's data using preloaded information."""
-
-        genome = data['genome']
-        organism = genome.organism
-        assembly = genome.assembly
-
-        species_key = self._normalize_species_name(organism.scientific_name)
-
-        if species_key not in metadata_structure["species"]:
-            metadata_structure["species"][species_key] = {
-                "taxid": organism.taxonomy_id,
-                "species_taxonomy_id": organism.species_taxonomy_id,
-                "scientific_name": organism.scientific_name,
-                "common_name": organism.common_name,
-                "assemblies": {}
-            }
-
-        assembly_key = assembly.accession
-
-        if assembly_key not in metadata_structure["species"][species_key]["assemblies"]:
-            metadata_structure["species"][species_key]["assemblies"][assembly_key] = {
-                "name": getattr(assembly, 'name', None),
-                "ucsc_name": getattr(assembly, 'ucsc_name', None),
-                "level": getattr(assembly, 'level', None),
-                "strain": organism.strain,
-                "strain_type": organism.strain_type,
-                "biosample_id": organism.biosample_id
-            }
-
-        assembly_data = metadata_structure["species"][species_key]["assemblies"][assembly_key]
-        self._process_genome_datasets_bulk(data, assembly_data, assembly.level)
-
-    def _process_genome_datasets_bulk(self, genome_data, assembly_data, assembly_level):
-        """Process all datasets for a genome using preloaded data."""
-
-        genome = genome_data['genome']
-        datasets = genome_data['datasets']
-        genebuild_metadata = genome_data['genebuild_metadata']
-
-        if genebuild_metadata and genebuild_metadata.get('last_geneset_update'):
-            genebuild_release_info = self._extract_genebuild_release_info(genebuild_metadata)
-        else:
-            genebuild_release_info = {"release": "unknown"}
-
-        provider_datasets = defaultdict(lambda: defaultdict(list))
-        assembly_dataset_info = None
-        seen_homology_paths = set()
-
-        for dataset_info in datasets:
-            dataset_type = dataset_info['dataset_type_name']
-            provider_for_path = self._extract_provider_from_path(genebuild_metadata)
-
-            if dataset_type == 'assembly':
-                assembly_dataset_info = dataset_info
-            else:
-                if provider_for_path not in assembly_data:
-                    assembly_data[provider_for_path] = {}
-
-                release_key = genebuild_release_info["release"]
-                assembly_data[provider_for_path].setdefault(release_key, {})
-
-                if dataset_type == 'homologies':
-                    try:
-                        if genebuild_metadata:
-                            temp_paths = self._get_public_paths_bulk(genebuild_metadata, datasets, dataset_type)
-                            if temp_paths:
-                                homology_path = temp_paths[0]["path"]
-                                if homology_path in seen_homology_paths:
-                                    continue
-                                seen_homology_paths.add(homology_path)
-                    except Exception:
-                        pass
-
-                provider_datasets[provider_for_path][release_key].append(dataset_info)
-
-        # --- Assembly / genome files ---
-        if assembly_dataset_info and genebuild_metadata:
-            try:
-                assembly_paths = self._get_public_paths_bulk(genebuild_metadata, datasets, 'assembly')
-                if assembly_paths:
-                    file_paths = self._get_dataset_file_paths(
-                        assembly_paths[0]["path"], 'assembly', assembly_level
-                    )
-                    provider = self._extract_provider_from_path(genebuild_metadata)
-                    release_key = genebuild_release_info["release"]
-                    provider_data = assembly_data.setdefault(provider, {})
-                    release_data = provider_data.setdefault(release_key, {})
-                    release_data["genome_sequence"] = self._dataset_entry(genome, file_paths)
-            except Exception as e:
-                print(f"Error generating assembly paths for genome {genome.genome_uuid}: {e}")
-
-        # --- All other dataset types ---
-        for provider, releases in provider_datasets.items():
-            for release_key, dataset_list in releases.items():
-                release_data = assembly_data[provider][release_key]
-
-                try:
-                    if genebuild_metadata:
-                        paths = self._get_public_paths_bulk(genebuild_metadata, datasets)
-
-                        for path_info in paths:
-                            dataset_type = path_info["dataset_type"]
-
-                            if dataset_type == 'assembly':
-                                continue
-
-                            if self._has_released_dataset_bulk(datasets, dataset_type):
-                                file_paths = self._get_dataset_file_paths(
-                                    path_info["path"], dataset_type
-                                )
-                                release_data[dataset_type] = self._dataset_entry(genome, file_paths)
-
-                except Exception as e:
-                    error_msg = f"Error generating paths for genome {genome.genome_uuid}: {e}"
-                    if "Required metadata fields are missing" in str(e):
-                        error_msg += f" (Provider: {provider}, Release: {release_key})"
-                    print(error_msg)
-
-    # ------------------------------------------------------------------
-    # Path construction
-    # ------------------------------------------------------------------
-
-    def _get_public_paths_bulk(self, genebuild_metadata, datasets, dataset_type='all'):
-        """
-        Generate public FTP paths using preloaded metadata.
-
-        New structure:
-            {accession_path}/{annotation_source}/{geneset_date}/geneset/
-            {accession_path}/{annotation_source}/{geneset_date}/genome/
-            {accession_path}/{annotation_source}/{geneset_date}/homology/{partial_release}/
-            {accession_path}/{annotation_source}/{geneset_date}/variation/{partial_release}/
-        """
-        if not genebuild_metadata:
-            return []
-
-        accession = genebuild_metadata['accession']
-        genebuild_source_name = genebuild_metadata['genebuild_source_name']
-        last_geneset_update = genebuild_metadata['last_geneset_update']
-        homology_release = genebuild_metadata.get('homology_release')
-        variation_release = genebuild_metadata.get('variation_release')
-
-        # Validate required fields
-        missing_fields = []
-        if not accession:
-            missing_fields.append("assembly.accession")
-        if not genebuild_source_name:
-            missing_fields.append("genebuild.annotation_source")
-        if not last_geneset_update:
-            missing_fields.append("genebuild.last_geneset_update")
-        if missing_fields:
-            raise ValueError(
-                f"Required metadata fields are missing: {', '.join(missing_fields)}. "
-                "Please check the database entries."
-            )
-
-        # Normalise geneset date to YYYY_MM
-        match = re.match(r'^(\d{4}-\d{2})', last_geneset_update)
-        if not match:
-            raise ValueError(f"Invalid last_geneset_update format: {last_geneset_update}")
-        geneset_date = match.group(1).replace('-', '_')
-
-        # Normalise partial release labels to YYYY_MM_DD (or whatever format they carry)
-        if homology_release:
-            homology_release = homology_release.replace('-', '_')
-        if variation_release:
-            variation_release = variation_release.replace('-', '_')
-
-        # Collect the dataset types actually present for this genome
-        unique_dataset_types = list(set([d["dataset_type_name"] for d in datasets]))
-
-        # Drop homologies / variation if there is no partial release date available
-        if not homology_release and 'homologies' in unique_dataset_types:
-            unique_dataset_types = [t for t in unique_dataset_types if t != 'homologies']
-        if not variation_release and "short_variants" in unique_dataset_types:
-            unique_dataset_types = [t for t in unique_dataset_types if t != "short_variants"]
-
-        # Build paths
-        accession_path = format_accession_path(accession)
-        genebuild_source_name = genebuild_source_name.lower()
-        common_path = f"{accession_path}/{genebuild_source_name}/{geneset_date}"
-
-        path_templates = {
-            'genebuild': f"{common_path}/geneset",
-            'assembly': f"{common_path}/genome",
-            'homologies': f"{common_path}/homology/{homology_release}",
-            'short_variants': f"{common_path}/variation/{variation_release}",
-        }
-
-        if dataset_type not in unique_dataset_types and dataset_type != 'all':
-            raise TypeNotFoundException(f"Dataset Type : {dataset_type} not found in metadata.")
-
-        paths = []
-        if dataset_type == 'all':
-            for t in unique_dataset_types:
-                if t in path_templates:
-                    paths.append({"dataset_type": t, "path": path_templates[t]})
-        elif dataset_type in path_templates:
-            paths.append({"dataset_type": dataset_type, "path": path_templates[dataset_type]})
-        else:
-            raise TypeNotFoundException(f"Dataset Type : {dataset_type} has no associated path.")
-
-        return paths
-
-    # ------------------------------------------------------------------
-    # File listings
-    # ------------------------------------------------------------------
-
-    def _get_dataset_file_paths(self, base_path, dataset_type, assembly_level=None, *_, **__):
-        """
-        Return a filename-to-path mapping for a dataset type under base_path.
-
-        Index files (.fai, .gzi, .csi) and checksum files (md5sum.txt) are
-        intentionally excluded.
-        """
-
-        if dataset_type == 'genebuild':
-            # geneset/ directory
-            filenames = [
-                "cdna.fa.bgz",
-                "genes.embl.gz",
-                "genes.gff3.bgz",
-                "genes.gff3.gz",
-                "genes.gtf.bgz",
-                "genes.gtf.gz",
-                # The following are not alwalys present so we can't automatically generate them. No good solution for now.
-                # "genes-including_alt.embl.gz",
-                # "genes-including_alt.gff3.bgz",
-                # "genes-including_alt.gff3.gz",
-                # "genes-including_alt.gtf.bgz",
-                # "genes-including_alt.gtf.gz", #
-                "pep.fa.bgz",
-                "xref.tsv.gz",
-            ]
-            return {f: f"{base_path}/{f}" for f in filenames}
-
-        elif dataset_type == 'assembly':
-            # genome/ directory
-            filenames = [
-                "hardmasked.fa.bgz",
-                "softmasked.fa.bgz",
-                "unmasked.fa.bgz",
-            ]
-            # chromosomes.tsv.gz only exists when assembly.level is "chromosome" or "complete genome"
-            if assembly_level and assembly_level.lower() in ("chromosome", "complete genome"):
-                filenames.insert(0, "chromosomes.tsv.gz")
-            return {f: f"{base_path}/{f}" for f in filenames}
-
-        elif dataset_type == 'homologies':
-            # homology/{partial_release}/ — single file
-            return {
-                "homology.tsv.gz": f"{base_path}/homology.tsv.gz"
-            }
-
-        elif dataset_type == 'short_variants':
-            # variation/{partial_release}/ — single file
-            return {
-                "variation.vcf.gz": f"{base_path}/variation.vcf.gz"
-            }
-        return {}
-
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
-    def _normalize_species_name(self, scientific_name):
-        """Normalise species name for use as a JSON key."""
-        scientific_name = re.sub(r'[^a-zA-Z0-9]+', ' ', scientific_name)
-        scientific_name = scientific_name.replace(' ', '_')
-        scientific_name = re.sub(r'^_+|_+$', '', scientific_name)
-        return scientific_name
-
-    def _dataset_entry(self, genome, file_paths):
-        """Build a dataset-type entry. suppressed is True for 1 and None for 0; None values
-        (including empty suppression_details) are omitted from the JSON by drop_none()."""
-        return {
-            "files": file_paths,
-            "suppressed": True if genome.suppressed else None,
-            "suppression_details": genome.suppression_details,
-        }
-
-    def _extract_provider_from_path(self, genebuild_metadata):
-        """Return the annotation source component used as the provider key."""
-        if not genebuild_metadata or not genebuild_metadata.get('genebuild_source_name'):
-            return 'unknown'
-        return genebuild_metadata['genebuild_source_name'].lower()
-
-    def _extract_genebuild_release_info(self, genebuild_metadata):
-        """Extract the YYYY_MM geneset date for use as the release key in the JSON."""
-        release_info = {"release": "unknown"}
-        if genebuild_metadata and genebuild_metadata.get('last_geneset_update'):
-            match = re.match(r'^(\d{4}-\d{2})', genebuild_metadata['last_geneset_update'])
-            if match:
-                release_info["release"] = match.group(1).replace('-', '_')
-        return release_info
-
-    def _extract_release_info_from_ensembl_release(self, genome):
-        """Extract release information from ensembl_release table (retained for reference)."""
-        release_info = {"release": "unknown"}
-        for genome_release in genome.genome_releases:
-            if genome_release.ensembl_release and genome_release.ensembl_release.status == ReleaseStatus.RELEASED:
-                ensembl_release = genome_release.ensembl_release
-                if hasattr(ensembl_release, 'version'):
-                    release_info["release"] = str(ensembl_release.version)
-                elif hasattr(ensembl_release, 'release_number'):
-                    release_info["release"] = str(ensembl_release.release_number)
-                elif hasattr(ensembl_release, 'name'):
-                    release_info["release"] = ensembl_release.name
-                break
-        return release_info
-
-    def _has_released_dataset_bulk(self, datasets, dataset_type):
-        """Check if a released dataset of the given type exists in the preloaded data."""
-        type_mapping = {
-            "genebuild": "genebuild",
-            "assembly": "assembly",
-            "homologies": "homologies",
-            "short_variants": "short_variants",
-        }
-        mapped_type = type_mapping.get(dataset_type, dataset_type)
-        return any(d['dataset_type_name'] == mapped_type for d in datasets)
 
 
 def main() -> None:
@@ -615,10 +259,14 @@ def main() -> None:
         default="species.json",
         help="Output path for the JSON file. Defaults to species.json in the current directory."
     )
+    parser.add_argument(
+        "--schema-version", type=int, choices=tuple(SCHEMA_BUILDERS), default=DEFAULT_SCHEMA_VERSION,
+        help="species.json schema version (default: %(default)s)",
+    )
     args = parser.parse_args()
 
     try:
-        exporter = FTPMetadataExporter(metadata_uri=args.metadata_uri)
+        exporter = FTPMetadataExporter(metadata_uri=args.metadata_uri, schema_version=args.schema_version)
         exporter.export_to_json(args.output_path)
         print(f"Metadata exported to {args.output_path}")
     except ValueError as e:
