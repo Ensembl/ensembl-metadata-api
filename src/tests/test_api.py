@@ -14,6 +14,7 @@ Unit tests for api module
 """
 
 from pathlib import Path
+from shutil import copyfile
 
 import pytest
 from ensembl.utils.database import UnitTestDB
@@ -106,3 +107,50 @@ class TestApi:
         assert path == [
             {"dataset_type": "genebuild", "path": "GCA/000/146/045/2/imported_annotation/2024_09/geneset"}
         ]
+
+    def test_public_path_resolves_structural_variant_release(self, tmp_path):
+        databases = Path(__file__).parent / "databases"
+        metadata_path = tmp_path / "metadata.db"
+        copyfile(databases / "ensembl_genome_metadata.db", metadata_path)
+        genome_adapter = GenomeAdaptor(
+            f"sqlite:///{metadata_path}", f"sqlite:///{databases / 'ncbi_taxonomy.db'}"
+        )
+        genome_uuid = "a7335667-93e7-11ec-a39d-005056b38ce3"
+        dataset_type = "structural_variants"
+
+        with genome_adapter.metadata_db.session_scope() as session:
+            genome = session.execute(select(Genome).where(Genome.genome_uuid == genome_uuid)).scalar_one()
+            dataset_type_id = session.execute(
+                select(DatasetType.dataset_type_id).where(DatasetType.name == dataset_type)
+            ).scalar_one()
+            source_id = session.execute(select(Dataset.dataset_source_id).limit(1)).scalar_one()
+            dataset = Dataset(
+                dataset_type_id=dataset_type_id,
+                dataset_source_id=source_id,
+                name="test_structural_variants",
+                label="Test structural variants",
+                status=DatasetStatus.RELEASED,
+            )
+            session.add_all(
+                [
+                    GenomeDataset(dataset=dataset, genome=genome, release_id=5, is_current=False),
+                    GenomeDataset(dataset=dataset, genome=genome, release_id=6, is_current=True),
+                ]
+            )
+
+        path_prefix = "GCA/000/001/405/29/ensembl/2023_03/variation"
+        current_path = {"dataset_type": dataset_type, "path": f"{path_prefix}/2025_06_15"}
+        historical_path = {"dataset_type": dataset_type, "path": f"{path_prefix}/2023_06_15"}
+        assert genome_adapter.get_public_path(genome_uuid, dataset_type) == [current_path]
+        assert genome_adapter.get_public_path(genome_uuid, dataset_type, release="2025-06-15") == [
+            current_path
+        ]
+        assert genome_adapter.get_public_path(genome_uuid, dataset_type, release="2023-06-15") == [
+            historical_path
+        ]
+        assert current_path in genome_adapter.get_public_path(genome_uuid)
+        assert genome_adapter.get_public_path(genome_uuid, "variation") == [
+            {"dataset_type": "short_variants", "path": f"{path_prefix}/2023_06_15"}
+        ]
+        with pytest.raises(TypeNotFoundException, match=dataset_type):
+            genome_adapter.get_public_path(genome_uuid, dataset_type, release="2022-11-18")
