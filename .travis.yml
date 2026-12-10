@@ -2,10 +2,13 @@ language: python
 os: linux
 dist: focal
 python:
-  - '3.10'
-  - '3.11'
-before_script:
-  - pip install .
-  - pip install .[test]
+  - '3.12'
+addons:
+  apt:
+    packages:
+      - default-libmysqlclient-dev
+      - pkg-config
+install:
+  - python -m pip install '.[test]'
 script:
-  - coverage run -m pytest -c pyproject.toml
+  - python -m coverage run -m pytest -c pyproject.toml

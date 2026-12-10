@@ -13,14 +13,14 @@
 [build-system]
 build-backend = "setuptools.build_meta"
 requires = [
-    "setuptools",
+    "setuptools >= 77",
     "wheel",
 ]
 
 [project]
 name = "ensembl-metadata-api"
 description = "Ensembl Metadata API"
-requires-python = ">= 3.10"
+requires-python = ">= 3.12"
 version = "3.0.0"
 dynamic = ["readme"]
 authors = [
@@ -31,7 +31,8 @@ authors = [
     { name = "Sanjay Boddu", email = "sboddu@ebi.ac.uk" },
     { name = "Vinay Kaikala", email = "vinay@ebi.ac.uk" },
 ]
-license = {text = "Apache License 2.0"}
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 keywords = [
     "ensembl",
     "production",
@@ -42,21 +43,21 @@ keywords = [
 ]
 classifiers = [
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: Apache Software License",
     "Natural Language :: English",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.12",
 ]
 dependencies = [
     "ensembl-utils >= 0.8.0",
     "ensembl-py >= 3.0.0",
-    "grpcio",
-    "protobuf",
+    "grpcio >= 1.66.1",
+    "protobuf >= 5.27.2",
     "grpcio-tools",
     "grpcio-reflection",
-    "sqlalchemy >= 2.0, < 2.1",
+    "sqlalchemy >= 2.1",
+    "sqlalchemy-utils >= 0.43.0",
     "duckdb >= 1.2.0",
     "duckdb-engine >= 0.17.0",
     "ensembl-taxonomy @ git+https://github.com/Ensembl/ensembl-taxonomy.git@feature/taxos",

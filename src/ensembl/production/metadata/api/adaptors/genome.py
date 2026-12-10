@@ -1241,13 +1241,59 @@ class GenomeAdaptor(BaseAdaptor):
 
         return unique_members
 
+    def get_blast_path(self, genome_uuid: str) -> str:
+        """Return the BLAST directory for a genome's latest partial release.
+
+        BLAST assets are stored under the name of the partial release to which
+        the genome is attached. Planned and prepared releases are included so
+        callers can resolve the destination while a release is being built.
+
+        Args:
+            genome_uuid: UUID of the genome whose BLAST path is required.
+
+        Returns:
+            A path in the form ``release-<release_name>/blast/<genome_uuid>``.
+
+        Raises:
+            ValueError: If ``genome_uuid`` is empty, the genome does not exist,
+                or it is not attached to a named partial release.
+        """
+        if not genome_uuid:
+            raise ValueError("genome_uuid is required")
+
+        with self.metadata_db.session_scope() as session:
+            genome_exists = session.execute(
+                select(Genome.genome_id).where(Genome.genome_uuid == genome_uuid)
+            ).first()
+            if genome_exists is None:
+                raise ValueError(f"Genome with UUID {genome_uuid} not found")
+
+            release_name = session.execute(
+                select(EnsemblRelease.name)
+                .join(GenomeRelease, EnsemblRelease.release_id == GenomeRelease.release_id)
+                .join(Genome, Genome.genome_id == GenomeRelease.genome_id)
+                .where(
+                    Genome.genome_uuid == genome_uuid,
+                    EnsemblRelease.release_type == "partial",
+                )
+                .order_by(EnsemblRelease.release_id.desc())
+            ).scalars().first()
+
+        if not release_name:
+            raise ValueError(
+                f"Genome with UUID {genome_uuid} is not attached to a named partial release"
+            )
+
+        return f"release-{release_name}/blast/{genome_uuid}"
+
     def get_public_path(self, genome_uuid, dataset_type='all', release=None):
         """
         Retrieve public file paths for genomic datasets.
 
         Args:
             genome_uuid (str): Unique identifier for the genome
-            dataset_type (str): Type of dataset ('genebuild', 'assembly', 'homologies', 'short_variants', or 'all')
+            dataset_type (str): 'genebuild', 'assembly', 'homologies', 'short_variants',
+                'structural_variants', or 'all'. 'variation' is an alias for 'short_variants'.
             release (str, optional): Specific Ensembl release label. If None, uses current release.
 
         Returns:
@@ -1301,7 +1347,8 @@ class GenomeAdaptor(BaseAdaptor):
                 scientific_name = accession = annotation_source = last_geneset_update = None
 
             # === DATASET TYPE DISCOVERY ===
-            supported_types = ["genebuild", "assembly", "homologies", "short_variants"]
+            variant_types = ("short_variants", "structural_variants")
+            supported_types = ("genebuild", "assembly", "homologies", *variant_types)
             unique_dataset_types_query = select(DatasetType.name).distinct().join(
                 Dataset
             ).join(GenomeDataset).join(Genome).where(
@@ -1311,32 +1358,47 @@ class GenomeAdaptor(BaseAdaptor):
             )
             unique_dataset_types = session.execute(unique_dataset_types_query).scalars().all()
 
-            variation_release = None
+            variant_releases = {}
             homology_release = None
 
             # === RELEASE HANDLING ===
-            if release is None:
-                if "short_variants" in unique_dataset_types and dataset_type in ("all", "short_variants"):
-                    variation_release = (
-                        session.execute(
-                            select(EnsemblRelease.label)
-                            .join(GenomeDataset)
-                            .join(Dataset)
-                            .join(DatasetType)
-                            .join(Genome)
-                            .where(
-                                Genome.genome_uuid == genome_uuid,
-                                DatasetType.name == "short_variants",
-                                Dataset.status == DatasetStatus.RELEASED,
-                                GenomeDataset.is_current == True,
-                                EnsemblRelease.release_type == "partial",
-                            )
-                            .order_by(EnsemblRelease.release_id.desc())
-                        )
-                        .scalars()
-                        .first()
+            for variant_type in variant_types:
+                if variant_type not in unique_dataset_types or dataset_type not in ("all", variant_type):
+                    continue
+
+                variant_release_query = (
+                    select(EnsemblRelease.label)
+                    .join(GenomeDataset)
+                    .join(Dataset)
+                    .join(DatasetType)
+                    .join(Genome)
+                    .where(
+                        Genome.genome_uuid == genome_uuid,
+                        DatasetType.name == variant_type,
+                        Dataset.status == DatasetStatus.RELEASED,
+                        EnsemblRelease.release_type == "partial",
+                    )
+                    .order_by(EnsemblRelease.release_id.desc())
+                )
+                if release is None:
+                    variant_release_query = variant_release_query.where(GenomeDataset.is_current.is_(True))
+                else:
+                    requested_release_id = (
+                        select(EnsemblRelease.release_id)
+                        .where(EnsemblRelease.label == release)
+                        .scalar_subquery()
+                    )
+                    variant_release_query = variant_release_query.where(
+                        EnsemblRelease.release_id <= requested_release_id
                     )
 
+                variant_release = session.execute(variant_release_query).scalars().first()
+                if variant_release is None and (release is not None or variant_type == "structural_variants"):
+                    unique_dataset_types.remove(variant_type)
+                else:
+                    variant_releases[variant_type] = variant_release
+
+            if release is None:
                 if 'homologies' in unique_dataset_types and dataset_type in ('all', 'homologies'):
                     homology_release = session.execute(
                         select(EnsemblRelease.label).join(GenomeDataset).join(Dataset).join(DatasetType).join(
@@ -1349,35 +1411,6 @@ class GenomeAdaptor(BaseAdaptor):
                         ).order_by(EnsemblRelease.release_id.desc())
                     ).scalars().first()
             else:
-                if "short_variants" in unique_dataset_types and dataset_type in ("all", "short_variants"):
-                    variation_release = (
-                        session.execute(
-                            select(EnsemblRelease.label)
-                            .join(GenomeDataset)
-                            .join(Dataset)
-                            .join(DatasetType)
-                            .join(Genome)
-                            .where(
-                                Genome.genome_uuid == genome_uuid,
-                                DatasetType.name == "short_variants",
-                                Dataset.status == DatasetStatus.RELEASED,
-                                EnsemblRelease.release_type == "partial",
-                                EnsemblRelease.release_id
-                                <= (
-                                    select(EnsemblRelease.release_id)
-                                    .where(EnsemblRelease.label == release)
-                                    .scalar_subquery()
-                                ),
-                            )
-                            .order_by(EnsemblRelease.release_id.desc())
-                        )
-                        .scalars()
-                        .first()
-                    )
-
-                    if variation_release is None:
-                        unique_dataset_types = [t for t in unique_dataset_types if t != "short_variants"]
-
                 if 'homologies' in unique_dataset_types and dataset_type in ('all', 'homologies'):
                     homology_release = session.execute(
                         select(EnsemblRelease.label).join(GenomeDataset).join(Dataset).join(DatasetType).join(
@@ -1422,14 +1455,15 @@ class GenomeAdaptor(BaseAdaptor):
 
         if 'homologies' in unique_dataset_types and homology_release:
             homology_release = homology_release.replace('-', '_')
-        if "short_variants" in unique_dataset_types and variation_release:
-            variation_release = variation_release.replace('-', '_')
 
         path_templates = {
             "genebuild": f"{common_path}/geneset",
             "assembly": f"{common_path}/genome",
             "homologies": f"{common_path}/homology/{homology_release}",
-            "short_variants": f"{common_path}/variation/{variation_release}",
+            **{
+                variant_type: f"{common_path}/variation/{str(label).replace('-', '_')}"
+                for variant_type, label in variant_releases.items()
+            },
         }
 
         # === REQUEST VALIDATION ===
