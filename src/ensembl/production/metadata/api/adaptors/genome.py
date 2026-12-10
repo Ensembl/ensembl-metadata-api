@@ -512,7 +512,8 @@ class GenomeAdaptor(BaseAdaptor):
             .join(GenomeRelease, GenomeRelease.genome_id == Genome.genome_id) \
             .join(EnsemblRelease, EnsemblRelease.release_id == GenomeRelease.release_id) \
             .join(EnsemblSite,
-                  EnsemblRelease.site_id == EnsemblSite.site_id & EnsemblSite.site_id == cfg.ensembl_site_id)
+                  db.and_(EnsemblRelease.site_id == EnsemblSite.site_id,
+                          EnsemblSite.site_id == cfg.ensembl_site_id))
         if status == GenomeStatus.RELEASED:
             genome_query = genome_query.filter(EnsemblRelease.status == ReleaseStatus.RELEASED)
         if release_version is not None and release_version > 0:
@@ -553,7 +554,7 @@ class GenomeAdaptor(BaseAdaptor):
         if tolid:
             logger.debug(f"tolid: {tolid}")
             genome_query = genome_query.where(
-                db.func.lower(Assembly.tol_id) == tolid.lower()
+                db.func.lower(Organism.tol_id) == tolid.lower()
             )
         elif assembly_accession_id:
             logger.debug(f"assembly_accession_id: {assembly_accession_id}")
@@ -617,7 +618,8 @@ class GenomeAdaptor(BaseAdaptor):
             .join(GenomeRelease, GenomeRelease.genome_id == Genome.genome_id) \
             .join(EnsemblRelease, EnsemblRelease.release_id == GenomeRelease.release_id) \
             .join(EnsemblSite,
-                  EnsemblRelease.site_id == EnsemblSite.site_id & EnsemblSite.site_id == cfg.ensembl_site_id)
+                  db.and_(EnsemblRelease.site_id == EnsemblSite.site_id,
+                          EnsemblSite.site_id == cfg.ensembl_site_id))
         if status in (GenomeStatus.RELEASED, GenomeStatus.CURRENT):
             genome_query = genome_query.filter(EnsemblRelease.status == ReleaseStatus.RELEASED)
         if release_version is not None and release_version > 0:
