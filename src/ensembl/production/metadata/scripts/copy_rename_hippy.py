@@ -159,7 +159,7 @@ def main() -> int:
     datasets = fetch_variation_datasets(args.metadata_uri)
     report = csv.writer(sys.stdout, lineterminator="\n")
     report.writerow(("genome_uuid", "dataset_uuid", "is_current", "file_exists", "rename_done"))
-    missing_vcfs = Counter()
+    dataset_counts = Counter()
     files_to_copy = files_already_named = 0
     failed = False
     for genome_uuid, genome_datasets in groupby(datasets, key=lambda dataset: dataset.genome_uuid):
@@ -194,8 +194,8 @@ def main() -> int:
                         path = named_vcf.with_name(named_vcf.name + suffix)
                         if path.is_file() and not path.is_symlink():
                             named_files.add(path)
-                    if named_vcf not in named_files and dataset.dataset_uuid != legacy_dataset_uuid:
-                        missing_vcfs[dataset.is_current] += 1
+                    has_vcf = named_vcf in named_files or dataset.dataset_uuid == legacy_dataset_uuid
+                    dataset_counts[dataset.is_current, has_vcf] += 1
                 except (OSError, ValueError) as error:
                     LOGGER.error("Genome %s, dataset %s: %s", genome_uuid, dataset.dataset_uuid, error)
                     failed = True
@@ -211,8 +211,10 @@ def main() -> int:
         files_already_named += len(named_files)
     if not args.execute:
         summary = (
-            ("Current datasets without a VCF", missing_vcfs[True]),
-            ("Non-current datasets without a VCF", missing_vcfs[False]),
+            ("Current datasets with a VCF", dataset_counts[True, True]),
+            ("Current datasets without a VCF", dataset_counts[True, False]),
+            ("Non-current datasets with a VCF", dataset_counts[False, True]),
+            ("Non-current datasets without a VCF", dataset_counts[False, False]),
             ("Files to copy and rename", files_to_copy),
             ("Files already using FTP names", files_already_named),
         )
