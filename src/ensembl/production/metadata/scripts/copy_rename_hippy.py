@@ -26,6 +26,7 @@ from tempfile import TemporaryDirectory
 
 from ensembl.utils.database import DBConnection
 from sqlalchemy import func, select
+from sqlalchemy.engine import make_url
 
 from ensembl.production.metadata.api.models import Dataset, DatasetType, Genome, GenomeDataset
 
@@ -60,7 +61,11 @@ def fetch_variation_datasets(metadata_uri: str) -> list[VariationDataset]:
         .order_by(Genome.genome_uuid, Dataset.dataset_uuid)
     )
 
-    with DBConnection(metadata_uri).session_scope() as session:
+    metadata_url = make_url(metadata_uri)
+    if metadata_url.get_backend_name() == "mysql":
+        metadata_url = metadata_url.set(drivername="mysql+pymysql")
+
+    with DBConnection(metadata_url).session_scope() as session:
         return [
             VariationDataset(genome_uuid, dataset_uuid, name, bool(is_current))
             for genome_uuid, dataset_uuid, name, is_current in session.execute(query)
