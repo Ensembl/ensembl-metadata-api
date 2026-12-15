@@ -6,7 +6,8 @@
 """Copy Hippy short-variant VCFs and their indexes to FTP-style names.
 
 Use --hippy-root for the directory containing the genome UUID directories.
-The default dry run writes one CSV row per genome/dataset pair to stdout.
+The default dry run writes one CSV row per genome/dataset pair to stdout
+and a summary to stderr.
 Use --execute to copy files. When multiple datasets are current, the legacy
 VCF belongs to the dataset whose FTP-style VCF is missing. If all are
 present, a unique byte-for-byte match identifies the existing copy.
@@ -21,6 +22,7 @@ import filecmp
 import logging
 import shutil
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
@@ -35,6 +37,7 @@ from ensembl.production.metadata.api.models import Dataset, DatasetType, Genome,
 LOGGER = logging.getLogger(__name__)
 OLD_FILENAME = "variation.vcf.gz"
 DATASET_TYPE = "short_variants"
+VCF_SUFFIXES = (".csi", ".tbi", "")
 
 
 @dataclass(frozen=True)
@@ -110,11 +113,11 @@ def select_legacy_dataset(source: Path, datasets: list[VariationDataset]) -> tup
     raise ValueError("Expected exactly one FTP-style VCF matching the legacy VCF")
 
 
-def copy_dataset(source: Path, renamed: Path, execute: bool) -> bool:
-    """Check or create the renamed VCF and any available CSI and TBI indexes."""
+def plan_copies(source: Path, renamed: Path) -> list[tuple[Path, Path]]:
+    """Check existing copies and return the files that still need copying."""
     pending = []
     # Publish the VCF after its indexes are in place.
-    for suffix in (".csi", ".tbi", ""):
+    for suffix in VCF_SUFFIXES:
         original = source.with_name(OLD_FILENAME + suffix)
         if suffix and not original.is_file():
             continue
@@ -127,19 +130,18 @@ def copy_dataset(source: Path, renamed: Path, execute: bool) -> bool:
         else:
             pending.append((original, destination))
 
-    if not pending:
-        return True
-    if not execute:
-        return False
+    return pending
 
-    with TemporaryDirectory(prefix=".copy_rename_hippy-", dir=source.parent) as temp_dir:
+
+def copy_files(directory: Path, pending: list[tuple[Path, Path]]) -> None:
+    """Copy the pending files into place without overwriting existing files."""
+    with TemporaryDirectory(prefix=".copy_rename_hippy-", dir=directory) as temp_dir:
         staged = Path(temp_dir) / "copy"
         for original, destination in pending:
             shutil.copy2(original, staged)
             # Link the completed copy into place without overwriting a destination.
             destination.hardlink_to(staged)
             staged.unlink()
-    return True
 
 
 def main() -> int:
@@ -157,11 +159,15 @@ def main() -> int:
     datasets = fetch_variation_datasets(args.metadata_uri)
     report = csv.writer(sys.stdout, lineterminator="\n")
     report.writerow(("genome_uuid", "dataset_uuid", "is_current", "file_exists", "rename_done"))
+    missing_vcfs = Counter()
+    files_to_copy = files_already_named = 0
     failed = False
     for genome_uuid, genome_datasets in groupby(datasets, key=lambda dataset: dataset.genome_uuid):
         genome_datasets = list(genome_datasets)
         current_datasets = [dataset for dataset in genome_datasets if dataset.is_current]
         file_exists = False
+        source = None
+        legacy_dataset_uuid = None
         copied_dataset_uuid = None
         try:
             if not genome_uuid or Path(genome_uuid).name != genome_uuid or genome_uuid == "..":
@@ -169,13 +175,30 @@ def main() -> int:
             source = args.hippy_root / genome_uuid / OLD_FILENAME
             file_exists = source.is_file()
             if file_exists and current_datasets:
-                dataset_uuid, destination = select_legacy_dataset(source, current_datasets)
-                if copy_dataset(source, destination, args.execute):
-                    copied_dataset_uuid = dataset_uuid
+                legacy_dataset_uuid, destination = select_legacy_dataset(source, current_datasets)
+                pending = plan_copies(source, destination)
+                if args.execute and pending:
+                    copy_files(source.parent, pending)
+                files_to_copy += len(pending)
+                if args.execute or not pending:
+                    copied_dataset_uuid = legacy_dataset_uuid
         except (OSError, ValueError) as error:
             LOGGER.error("Genome %s: %s", genome_uuid, error)
             failed = True
+        named_files = set()
         for dataset in genome_datasets:
+            if not args.execute and source is not None:
+                try:
+                    named_vcf = renamed_vcf(source, dataset.dataset_name)
+                    for suffix in VCF_SUFFIXES:
+                        path = named_vcf.with_name(named_vcf.name + suffix)
+                        if path.is_file() and not path.is_symlink():
+                            named_files.add(path)
+                    if named_vcf not in named_files and dataset.dataset_uuid != legacy_dataset_uuid:
+                        missing_vcfs[dataset.is_current] += 1
+                except (OSError, ValueError) as error:
+                    LOGGER.error("Genome %s, dataset %s: %s", genome_uuid, dataset.dataset_uuid, error)
+                    failed = True
             report.writerow(
                 (
                     genome_uuid,
@@ -185,6 +208,17 @@ def main() -> int:
                     str(dataset.dataset_uuid == copied_dataset_uuid).lower(),
                 )
             )
+        files_already_named += len(named_files)
+    if not args.execute:
+        summary = (
+            ("Current datasets without a VCF", missing_vcfs[True]),
+            ("Non-current datasets without a VCF", missing_vcfs[False]),
+            ("Files to copy and rename", files_to_copy),
+            ("Files already using FTP names", files_already_named),
+        )
+        print("\nDry-run summary", file=sys.stderr)
+        for label, count in summary:
+            print(f"  {label:<35}{count:>10,}", file=sys.stderr)
     return int(failed)
 
 
