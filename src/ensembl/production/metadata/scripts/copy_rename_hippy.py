@@ -7,7 +7,9 @@
 
 Use --hippy-root for the directory containing the genome UUID directories.
 The default dry run writes one CSV row per genome/dataset pair to stdout.
-Use --execute to copy files for genomes with a single current dataset.
+Use --execute to copy files. When multiple datasets are current, the legacy
+VCF belongs to the dataset whose FTP-style VCF is missing. If all are
+present, a unique byte-for-byte match identifies the existing copy.
 The file_exists column checks for the original VCF in the genome directory.
 The rename_done column confirms the renamed VCF and any available indexes
 match their originals. Existing copies can be reused on retry.
@@ -19,8 +21,8 @@ import filecmp
 import logging
 import shutil
 import sys
-from collections import Counter
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -72,19 +74,51 @@ def fetch_variation_datasets(metadata_uri: str) -> list[VariationDataset]:
         ]
 
 
-def copy_dataset(source: Path, dataset_name: str, execute: bool) -> bool:
-    """Check or create the renamed VCF and any available CSI and TBI indexes."""
+def renamed_vcf(source: Path, dataset_name: str) -> Path:
+    """Build the FTP-style path alongside the legacy VCF."""
     if not dataset_name or Path(dataset_name).name != dataset_name:
         raise ValueError(f"Invalid dataset name: {dataset_name!r}")
+    return source.with_name(f"{DATASET_TYPE}-{dataset_name}.vcf.gz")
 
-    new_filename = f"{DATASET_TYPE}-{dataset_name}.vcf.gz"
+
+def select_legacy_dataset(source: Path, datasets: list[VariationDataset]) -> tuple[str, Path]:
+    """Identify the current dataset represented by the legacy VCF."""
+    destinations = {renamed_vcf(source, dataset.dataset_name): dataset.dataset_uuid for dataset in datasets}
+    if len(destinations) != len(datasets):
+        raise ValueError("Multiple current datasets have the same FTP-style VCF name")
+    if len(destinations) == 1:
+        destination, dataset_uuid = next(iter(destinations.items()))
+        return dataset_uuid, destination
+
+    missing = []
+    for destination in destinations:
+        if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+            raise FileExistsError(f"Invalid copy destination: {destination}")
+        if not destination.is_file():
+            missing.append(destination)
+
+    if len(missing) == 1:
+        return destinations[missing[0]], missing[0]
+    if missing:
+        names = ", ".join(destination.name for destination in missing)
+        raise ValueError(f"Multiple current datasets are missing FTP-style VCFs: {names}")
+
+    # Once every destination exists, identify the previous copy by its contents.
+    matches = [destination for destination in destinations if filecmp.cmp(source, destination, shallow=False)]
+    if len(matches) == 1:
+        return destinations[matches[0]], matches[0]
+    raise ValueError("Expected exactly one FTP-style VCF matching the legacy VCF")
+
+
+def copy_dataset(source: Path, renamed: Path, execute: bool) -> bool:
+    """Check or create the renamed VCF and any available CSI and TBI indexes."""
     pending = []
     # Publish the VCF after its indexes are in place.
     for suffix in (".csi", ".tbi", ""):
         original = source.with_name(OLD_FILENAME + suffix)
         if suffix and not original.is_file():
             continue
-        destination = source.with_name(new_filename + suffix)
+        destination = renamed.with_name(renamed.name + suffix)
         if destination.is_symlink() or destination.exists():
             if destination.is_symlink() or not destination.is_file():
                 raise FileExistsError(f"Invalid copy destination: {destination}")
@@ -121,34 +155,36 @@ def main() -> int:
         parser.error(f"Hippy root is not a directory: {args.hippy_root}")
 
     datasets = fetch_variation_datasets(args.metadata_uri)
-    current_counts = Counter(dataset.genome_uuid for dataset in datasets if dataset.is_current)
     report = csv.writer(sys.stdout, lineterminator="\n")
     report.writerow(("genome_uuid", "dataset_uuid", "is_current", "file_exists", "rename_done"))
     failed = False
-    for dataset in datasets:
-        file_exists = rename_done = False
+    for genome_uuid, genome_datasets in groupby(datasets, key=lambda dataset: dataset.genome_uuid):
+        genome_datasets = list(genome_datasets)
+        current_datasets = [dataset for dataset in genome_datasets if dataset.is_current]
+        file_exists = False
+        copied_dataset_uuid = None
         try:
-            genome_uuid = dataset.genome_uuid
             if not genome_uuid or Path(genome_uuid).name != genome_uuid or genome_uuid == "..":
                 raise ValueError(f"Invalid genome UUID directory: {genome_uuid!r}")
             source = args.hippy_root / genome_uuid / OLD_FILENAME
             file_exists = source.is_file()
-            if file_exists and dataset.is_current:
-                if current_counts[genome_uuid] > 1:
-                    raise ValueError("The original VCF is shared by multiple current dataset candidates")
-                rename_done = copy_dataset(source, dataset.dataset_name, args.execute)
+            if file_exists and current_datasets:
+                dataset_uuid, destination = select_legacy_dataset(source, current_datasets)
+                if copy_dataset(source, destination, args.execute):
+                    copied_dataset_uuid = dataset_uuid
         except (OSError, ValueError) as error:
-            LOGGER.error("Genome %s, dataset %s: %s", dataset.genome_uuid, dataset.dataset_uuid, error)
+            LOGGER.error("Genome %s: %s", genome_uuid, error)
             failed = True
-        report.writerow(
-            (
-                dataset.genome_uuid,
-                dataset.dataset_uuid,
-                str(dataset.is_current).lower(),
-                str(file_exists).lower(),
-                str(rename_done).lower(),
+        for dataset in genome_datasets:
+            report.writerow(
+                (
+                    genome_uuid,
+                    dataset.dataset_uuid,
+                    str(dataset.is_current).lower(),
+                    str(file_exists).lower(),
+                    str(dataset.dataset_uuid == copied_dataset_uuid).lower(),
+                )
             )
-        )
     return int(failed)
 
 
