@@ -1,8 +1,9 @@
-FROM python:3.10-alpine
-# Package
-RUN apk update && apk add --no-cache git mariadb-dev build-base
+FROM python:3.12-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential git libmariadb-dev libmariadb-dev-compat pkg-config \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+RUN groupadd --system appgroup && useradd --system --create-home --gid appgroup appuser
 RUN mkdir -p /usr/src/app
 RUN chown -R appuser:appgroup /usr/src/app/
 

@@ -31,11 +31,11 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql.operators import and_
 
 from ensembl.production.metadata.api.factories.datasets import DatasetFactory
+from ensembl.production.metadata.api.models.assembly import Assembly
 from ensembl.production.metadata.api.models.dataset import DatasetType, Dataset, DatasetSource, DatasetStatus
 from ensembl.production.metadata.api.models.genome import Genome, GenomeDataset, GenomeRelease
 from ensembl.production.metadata.api.models.organism import Organism, OrganismGroup, OrganismGroupMember
 from ensembl.production.metadata.api.models.release import EnsemblRelease
-from ensembl.production.metadata.api.models.assembly import Assembly
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -105,7 +105,7 @@ class GenomeOutputWriter:
 
 @dataclass
 class GenomeInputFilters:
-    metadata_db_uri: str
+    metadata_db_uri: str = field(repr=False)
     genome_uuid: List[str] = field(default_factory=list)
     dataset_uuid: List[str] = field(default_factory=list)
     division: List[str] = field(default_factory=list)
@@ -601,7 +601,7 @@ def main():
         "--metadata_db_uri",
         type=str,
         required=True,
-        help="metadata db mysql uri, ex: mysql://ensro@localhost:3366/ensembl_genome_metadata",
+        help="Metadata database URI. A plain mysql:// URI uses PyMySQL.",
     )
     parser.add_argument("--output", type=str, required=True, help="output file ex: genome_info.json")
     parser.add_argument(
@@ -631,14 +631,13 @@ def main():
         parser.error("At least one of --dataset_type or --dataset_names must be provided.")
     output_format = OutputFormat.from_string(args.output_format)
 
-    meta_details = re.match(r"mysql:\/\/.*:?(.*?)@(.*?):\d+\/(.*)", args.metadata_db_uri)
-    logger.info(
-        f"Connecting Metadata Database with host:{meta_details.group(2)} & dbname:{meta_details.group(3)}"
-    )
+    metadata_db_uri = args.metadata_db_uri
+    if metadata_db_uri.startswith("mysql://"):
+        metadata_db_uri = "mysql+pymysql://" + metadata_db_uri.removeprefix("mysql://")
 
     genome_fetcher = GenomeFactory()
     filters = GenomeInputFilters(
-        metadata_db_uri=args.metadata_db_uri,
+        metadata_db_uri=metadata_db_uri,
         genome_uuid=args.genome_uuid,
         dataset_uuid=args.dataset_uuid,
         division=args.division,

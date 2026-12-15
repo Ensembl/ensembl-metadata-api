@@ -36,7 +36,7 @@ A collection of utility scripts that complement the main functionalities of the 
 
 ## System Requirements
 
-- Python 3.10+
+- Python 3.12+
 - MySQL Client
 
 ---
@@ -53,7 +53,7 @@ cd ensembl-metadata-api
 ### Setup Virtual Environment
 
 ```bash
-python -m venv venv
+python3.12 -m venv venv
 source venv/bin/activate
 ```
 
@@ -61,7 +61,6 @@ source venv/bin/activate
 
 ```bash
 pip install --upgrade pip
-pip install -r requirements.txt
 pip install -e .
 ```
 
@@ -78,6 +77,23 @@ export DEBUG=True
 ```
 
 Replace `<username>`, `<password>`, `<host>`, `<port>`, and `<database_name>` with the appropriate values for your database configurations.
+
+---
+
+## Release taxonomy counts
+
+Build the `genome_taxonomy_counts` report from the metadata database and a
+cached Parcade taxonomy taxdump:
+
+```shell
+genome-taxonomy-counts \
+  --metadata-uri mysql+pymysql://<username>:<password>@<host>:<port>/<database_name> \
+  --taxonomy-location /path/to/taxon_cache/taxdumps/2026/20261001T033004Z
+```
+
+`--taxonomy-location` may also be a `file://` URI. The command replaces the
+report rows on each run and preserves the historical all-release (`release_id`
+0) and per-released-release counts.
 
 ---
 
@@ -307,5 +323,4 @@ Contributions are welcome! Please fork the repository and submit a pull request 
 ---
 
 ## License
-
-[MIT License](LICENSE)
+[Apache License 2.0](LICENSE)
