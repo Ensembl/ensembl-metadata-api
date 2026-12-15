@@ -11,6 +11,7 @@ and a summary to stderr.
 Use --execute to copy files. When multiple datasets are current, the legacy
 VCF belongs to the dataset whose FTP-style VCF is missing. If all are
 present, a unique byte-for-byte match identifies the existing copy.
+Copy progress is written to stderr during execution.
 The file_exists column checks for the original VCF in the genome directory.
 The rename_done column confirms the renamed VCF and any available indexes
 match their originals. Existing copies can be reused on retry.
@@ -20,6 +21,7 @@ import argparse
 import csv
 import filecmp
 import logging
+import os
 import shutil
 import sys
 from collections import Counter
@@ -27,6 +29,7 @@ from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 from ensembl.utils.database import DBConnection
 from sqlalchemy import func, select
@@ -38,6 +41,8 @@ LOGGER = logging.getLogger(__name__)
 OLD_FILENAME = "variation.vcf.gz"
 DATASET_TYPE = "short_variants"
 VCF_SUFFIXES = (".csi", ".tbi", "")
+COPY_CHUNK_SIZE = 8 * 1024 * 1024
+COPY_PROGRESS_INTERVAL = 5
 
 
 @dataclass(frozen=True)
@@ -138,10 +143,25 @@ def copy_files(directory: Path, pending: list[tuple[Path, Path]]) -> None:
     with TemporaryDirectory(prefix=".copy_rename_hippy-", dir=directory) as temp_dir:
         staged = Path(temp_dir) / "copy"
         for original, destination in pending:
-            shutil.copy2(original, staged)
+            LOGGER.info("Copying %s", destination)
+            copied_bytes = 0
+            next_update = monotonic() + COPY_PROGRESS_INTERVAL
+            with original.open("rb") as source_file, staged.open("wb") as staged_file:
+                total_bytes = os.fstat(source_file.fileno()).st_size
+                while chunk := source_file.read(COPY_CHUNK_SIZE):
+                    staged_file.write(chunk)
+                    copied_bytes += len(chunk)
+                    now = monotonic()
+                    if now >= next_update:
+                        LOGGER.info(
+                            "Copying %s (%s / %s bytes)", destination, f"{copied_bytes:,}", f"{total_bytes:,}"
+                        )
+                        next_update = now + COPY_PROGRESS_INTERVAL
+            shutil.copystat(original, staged)
             # Link the completed copy into place without overwriting a destination.
             destination.hardlink_to(staged)
             staged.unlink()
+            LOGGER.info("Copied %s (%s bytes)", destination, f"{copied_bytes:,}")
 
 
 def main() -> int:
